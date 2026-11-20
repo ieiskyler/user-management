@@ -13,6 +13,7 @@ func NewRouter(
 	loginLimiter middleware.LoginLimiter,
 ) *gin.Engine {
 	r := gin.Default()
+	_ = r.SetTrustedProxies(nil)
 
 	v1 := r.Group("/api/v1")
 	{

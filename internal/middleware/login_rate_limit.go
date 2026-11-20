@@ -17,8 +17,7 @@ import (
 )
 
 type LoginLimiter interface {
-	IsBlocked(context.Context, string) (bool, time.Duration, error)
-	RecordFailure(context.Context, string) error
+	Allow(context.Context, string) (bool, time.Duration, error)
 	Reset(context.Context, string) error
 }
 
@@ -69,9 +68,11 @@ func LoginRateLimit(limiter LoginLimiter) gin.HandlerFunc {
 			return
 		}
 
-		blocked, remaining, err := limiter.IsBlocked(
+		key := c.ClientIP() + "|" + request.Username
+
+		allowed, remaining, err := limiter.Allow(
 			c.Request.Context(),
-			request.Username,
+			key,
 		)
 		if err != nil {
 			_ = c.Error(err)
@@ -86,7 +87,7 @@ func LoginRateLimit(limiter LoginLimiter) gin.HandlerFunc {
 			return
 		}
 
-		if blocked {
+		if !allowed {
 			retryAfter := int64(math.Ceil(remaining.Seconds()))
 
 			c.Header(
@@ -104,21 +105,20 @@ func LoginRateLimit(limiter LoginLimiter) gin.HandlerFunc {
 			return
 		}
 
-		c.Next()
-
-		status := c.Writer.Status()
 		ctx := context.WithoutCancel(c.Request.Context())
 
-		switch status {
-		case http.StatusUnauthorized:
-			if err := limiter.RecordFailure(ctx, request.Username); err != nil {
-				_ = c.Error(err)
+		defer func() {
+			switch c.Writer.Status() {
+			case http.StatusOK:
+				if err := limiter.Reset(ctx, key); err != nil {
+					_ = c.Error(err)
+				}
+			default:
+				// Do nothing for other status codes
 			}
-		case http.StatusOK:
-			if err := limiter.Reset(ctx, request.Username); err != nil {
-				_ = c.Error(err)
-			}
-		}
+		}()
+
+		c.Next()
 	}
 }
 

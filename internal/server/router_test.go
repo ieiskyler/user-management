@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,13 +40,9 @@ func (invalidCredentialsAuthService) Login(string, string) (string, error) {
 	return "", service.ErrInvalidCredentials
 }
 
-func (f *fakeLoginLimiter) IsBlocked(_ context.Context, account string) (bool, time.Duration, error) {
+func (f *fakeLoginLimiter) Allow(_ context.Context, account string) (bool, time.Duration, error) {
 	f.checkedKeys = append(f.checkedKeys, account)
-	return f.blocked, time.Minute, nil
-}
-
-func (fakeLoginLimiter) RecordFailure(context.Context, string) error {
-	return nil
+	return !f.blocked, time.Minute, nil
 }
 
 func (fakeLoginLimiter) Reset(context.Context, string) error {
@@ -220,7 +217,7 @@ func TestRouterLoginRateLimitBlocksBeforeHandler(t *testing.T) {
 	r.ServeHTTP(recorder, request)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, []string{"alice"}, loginLimiter.checkedKeys)
+	require.Equal(t, []string{"192.0.2.1|alice"}, loginLimiter.checkedKeys)
 	require.Contains(t, recorder.Body.String(), `"code":"TOO_MANY_REQUESTS"`)
 }
 
@@ -241,7 +238,7 @@ func TestRouterLoginRateLimitWithRealRedis(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	account := "router-redis-user"
+	account := "192.0.2.1|router-redis-user"
 
 	require.NoError(t, loginLimiter.Reset(ctx, account))
 
@@ -294,4 +291,80 @@ func TestRouterLoginRateLimitWithRealRedis(t *testing.T) {
 		secondResponse.Body.String(),
 		`"code":"TOO_MANY_REQUESTS"`,
 	)
+}
+
+func TestRouterLoginRateLimitAllowsExactlyTenConcurrentRequests(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	client := newRouterRedisTestClient(t)
+	ctx := context.Background()
+	username := "router-concurrent-user"
+
+	loginLimiter, err := ratelimit.NewRedisLoginLimiter(
+		client,
+		ratelimit.Options{
+			KeyPrefix:     "test:router-concurrent:" + t.Name(),
+			MaxAttempts:   10,
+			Window:        time.Minute,
+			BlockDuration: time.Minute,
+		},
+	)
+	require.NoError(t, err)
+
+	accountKey := "192.0.2.1|" + username
+	require.NoError(t, loginLimiter.Reset(ctx, accountKey))
+	t.Cleanup(func() {
+		require.NoError(t, loginLimiter.Reset(ctx, accountKey))
+	})
+
+	router := NewRouter(
+		handler.NewAuthHandler(invalidCredentialsAuthService{}),
+		handler.NewUserHandler(nil),
+		loginLimiter,
+	)
+
+	const concurrentRequests = 100
+	statuses := make(chan int, concurrentRequests)
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(concurrentRequests)
+
+	for range concurrentRequests {
+		go func() {
+			defer waitGroup.Done()
+
+			request := httptest.NewRequest(
+				http.MethodPost,
+				"/api/v1/login",
+				strings.NewReader(`{
+					"username": "router-concurrent-user",
+					"password": "wrongpassword"
+				}`),
+			)
+			request.RemoteAddr = "192.0.2.1:1234"
+			request.Header.Set("Content-Type", "application/json")
+
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, request)
+			statuses <- recorder.Code
+		}()
+	}
+
+	waitGroup.Wait()
+	close(statuses)
+
+	unauthorizedCount := 0
+	tooManyRequestsCount := 0
+	for status := range statuses {
+		switch status {
+		case http.StatusUnauthorized:
+			unauthorizedCount++
+		case http.StatusTooManyRequests:
+			tooManyRequestsCount++
+		default:
+			t.Fatalf("unexpected response status: %d", status)
+		}
+	}
+
+	require.Equal(t, 10, unauthorizedCount)
+	require.Equal(t, 90, tooManyRequestsCount)
 }

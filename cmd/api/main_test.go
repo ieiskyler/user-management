@@ -27,18 +27,11 @@ type mockUserService struct{}
 
 type fakeLoginLimiter struct{}
 
-func (fakeLoginLimiter) IsBlocked(
+func (fakeLoginLimiter) Allow(
 	context.Context,
 	string,
 ) (bool, time.Duration, error) {
 	return false, 0, nil
-}
-
-func (fakeLoginLimiter) RecordFailure(
-	context.Context,
-	string,
-) error {
-	return nil
 }
 
 func (fakeLoginLimiter) Reset(

@@ -201,7 +201,10 @@ func TestRedisLoginLimiterAllowsNewFailuresAfterBlockExpires(t *testing.T) {
 		require.NoError(t, limiter.Reset(ctx, account))
 	})
 
-	require.NoError(t, limiter.RecordFailure(ctx, account))
+	allowed, remaining, err := limiter.Allow(ctx, account)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.Zero(t, remaining)
 
 	blocked, remaining, err := limiter.IsBlocked(ctx, account)
 	require.NoError(t, err)
@@ -210,12 +213,10 @@ func TestRedisLoginLimiterAllowsNewFailuresAfterBlockExpires(t *testing.T) {
 
 	time.Sleep(75 * time.Millisecond)
 
-	blocked, remaining, err = limiter.IsBlocked(ctx, account)
+	allowed, remaining, err = limiter.Allow(ctx, account)
 	require.NoError(t, err)
-	require.False(t, blocked)
+	require.True(t, allowed)
 	require.Zero(t, remaining)
-
-	require.NoError(t, limiter.RecordFailure(ctx, account))
 
 	blocked, remaining, err = limiter.IsBlocked(ctx, account)
 	require.NoError(t, err)
@@ -397,6 +398,52 @@ func TestRedisLoginLimiterCountsConcurrentFailures(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, blocked)
 	require.Greater(t, remaining, time.Duration(0))
+}
+
+func TestRedisLoginLimiterAllowsExactlyMaximumConcurrentAttempts(t *testing.T) {
+	client := newRedisTestClient(t)
+	ctx := context.Background()
+
+	limiter, err := NewRedisLoginLimiter(
+		client,
+		Options{
+			KeyPrefix:     "test:user-management:login-allow",
+			MaxAttempts:   10,
+			Window:        time.Minute,
+			BlockDuration: time.Minute,
+		},
+	)
+	require.NoError(t, err)
+
+	account := t.Name()
+	t.Cleanup(func() {
+		require.NoError(t, limiter.Reset(ctx, account))
+	})
+
+	const concurrentAttempts = 100
+	type result struct {
+		allowed bool
+		err     error
+	}
+	results := make(chan result, concurrentAttempts)
+
+	for range concurrentAttempts {
+		go func() {
+			allowed, _, allowErr := limiter.Allow(ctx, account)
+			results <- result{allowed: allowed, err: allowErr}
+		}()
+	}
+
+	allowedCount := 0
+	for range concurrentAttempts {
+		attempt := <-results
+		require.NoError(t, attempt.err)
+		if attempt.allowed {
+			allowedCount++
+		}
+	}
+
+	require.Equal(t, 10, allowedCount)
 }
 
 func TestRedisKeyHashesAccount(t *testing.T) {

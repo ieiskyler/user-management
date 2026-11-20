@@ -145,8 +145,10 @@ DB_CONN_MAX_LIFETIME > 0
 
 ## Login Rate Limiting
 
-Login failures are counted per account in a fixed window.
+Login attempts are counted per client IP and account in a fixed window.
 
+- Each login attempt is reserved atomically in Redis before password verification, so concurrent requests cannot all pass the limiter check.
+- The limiter key combines the client IP address and username, preventing one client from blocking the same account for every other client.
 - The failure that reaches `RATE_LIMIT_MAX_ATTEMPTS` returns the normal `401` invalid-credentials response and starts the block. The default is the 10th failure.
 - From the next attempt onward, requests return `429 Too Many Requests`, including attempts with the correct password.
 - Blocked requests do not extend the block.
