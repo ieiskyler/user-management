@@ -57,8 +57,7 @@ func TestLoginRateLimitReservesFailedLoginAttempt(t *testing.T) {
 	router.ServeHTTP(recorder, request)
 
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
-	require.Len(t, limiter.checkedKeys, 1)
-	require.Contains(t, limiter.checkedKeys[0], "|alice")
+	require.Equal(t, []string{"192.0.2.1"}, limiter.checkedKeys)
 	require.Empty(t, limiter.resetKeys)
 }
 
@@ -85,8 +84,8 @@ func TestLoginRateLimitResetsSuccessfulLogin(t *testing.T) {
 	router.ServeHTTP(recorder, request)
 
 	require.Equal(t, http.StatusOK, recorder.Code)
-	require.Len(t, limiter.checkedKeys, 1)
-	require.Equal(t, []string{"192.0.2.1|alice"}, limiter.resetKeys)
+	require.Equal(t, []string{"192.0.2.1"}, limiter.checkedKeys)
+	require.Equal(t, []string{"192.0.2.1"}, limiter.resetKeys)
 }
 
 func TestLoginRateLimitRejectsBlockedAccount(t *testing.T) {
@@ -228,11 +227,11 @@ func TestLoginRateLimitAllowsRequestAfterBlockRecovery(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, recoveredResponse.Code)
 	require.Equal(t, 1, handlerCalls)
-	require.Equal(t, []string{"192.0.2.1|alice"}, limiter.resetKeys)
+	require.Equal(t, []string{"192.0.2.1"}, limiter.resetKeys)
 
 }
 
-func TestLoginRateLimitIncludesClientIPInKey(t *testing.T) {
+func TestLoginRateLimitUsesClientIPOnlyAsKey(t *testing.T) {
 	limiter := &fakeLoginLimiter{}
 	router := gin.New()
 	router.POST(
@@ -243,13 +242,22 @@ func TestLoginRateLimitIncludesClientIPInKey(t *testing.T) {
 		},
 	)
 
-	for _, address := range []string{"192.0.2.10:1234", "192.0.2.11:1234"} {
+	for _, testCase := range []struct {
+		address  string
+		username string
+	}{
+		{address: "192.0.2.10:1234", username: "alice"},
+		{address: "192.0.2.10:2345", username: "bob"},
+		{address: "192.0.2.11:1234", username: "alice"},
+	} {
 		request := httptest.NewRequest(
 			http.MethodPost,
 			"/login",
-			strings.NewReader(`{"username":"alice","password":"wrongpassword"}`),
+			strings.NewReader(
+				`{"username":"`+testCase.username+`","password":"wrongpassword"}`,
+			),
 		)
-		request.RemoteAddr = address
+		request.RemoteAddr = testCase.address
 
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, request)
@@ -258,7 +266,7 @@ func TestLoginRateLimitIncludesClientIPInKey(t *testing.T) {
 
 	require.Equal(
 		t,
-		[]string{"192.0.2.10|alice", "192.0.2.11|alice"},
+		[]string{"192.0.2.10", "192.0.2.10", "192.0.2.11"},
 		limiter.checkedKeys,
 	)
 }
@@ -301,7 +309,7 @@ func TestLoginRateLimitFailsClosedWhenLimiterUnavailable(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, recorder.Code)
 	require.False(t, handlerCalled)
 	require.ErrorIs(t, capturedError, limiter.checkError)
-	require.Equal(t, []string{"192.0.2.1|alice"}, limiter.checkedKeys)
+	require.Equal(t, []string{"192.0.2.1"}, limiter.checkedKeys)
 	require.Empty(t, limiter.resetKeys)
 }
 

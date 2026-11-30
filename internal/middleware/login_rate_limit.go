@@ -68,7 +68,7 @@ func LoginRateLimit(limiter LoginLimiter) gin.HandlerFunc {
 			return
 		}
 
-		key := c.ClientIP() + "|" + request.Username
+		key := c.ClientIP()
 
 		allowed, remaining, err := limiter.Allow(
 			c.Request.Context(),

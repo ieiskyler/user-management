@@ -217,7 +217,7 @@ func TestRouterLoginRateLimitBlocksBeforeHandler(t *testing.T) {
 	r.ServeHTTP(recorder, request)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, []string{"192.0.2.1|alice"}, loginLimiter.checkedKeys)
+	require.Equal(t, []string{"192.0.2.1"}, loginLimiter.checkedKeys)
 	require.Contains(t, recorder.Body.String(), `"code":"TOO_MANY_REQUESTS"`)
 }
 
@@ -238,7 +238,7 @@ func TestRouterLoginRateLimitWithRealRedis(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	account := "192.0.2.1|router-redis-user"
+	account := "192.0.2.1"
 
 	require.NoError(t, loginLimiter.Reset(ctx, account))
 
@@ -275,7 +275,7 @@ func TestRouterLoginRateLimitWithRealRedis(t *testing.T) {
 		http.MethodPost,
 		"/api/v1/login",
 		strings.NewReader(`{
-            "username": "router-redis-user",
+            "username": "different-user",
             "password": "wrongpassword"
         }`),
 	)
@@ -298,7 +298,6 @@ func TestRouterLoginRateLimitAllowsExactlyTenConcurrentRequests(t *testing.T) {
 
 	client := newRouterRedisTestClient(t)
 	ctx := context.Background()
-	username := "router-concurrent-user"
 
 	loginLimiter, err := ratelimit.NewRedisLoginLimiter(
 		client,
@@ -311,7 +310,7 @@ func TestRouterLoginRateLimitAllowsExactlyTenConcurrentRequests(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	accountKey := "192.0.2.1|" + username
+	accountKey := "192.0.2.1"
 	require.NoError(t, loginLimiter.Reset(ctx, accountKey))
 	t.Cleanup(func() {
 		require.NoError(t, loginLimiter.Reset(ctx, accountKey))

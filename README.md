@@ -145,19 +145,19 @@ DB_CONN_MAX_LIFETIME > 0
 
 ## Login Rate Limiting
 
-Login attempts are counted per client IP and account in a fixed window.
+Login attempts are counted per client IP in a fixed window. All usernames attempted from the same IP share one counter and block.
 
 - Each login attempt is reserved atomically in Redis before password verification, so concurrent requests cannot all pass the limiter check.
-- The limiter key combines the client IP address and username, preventing one client from blocking the same account for every other client.
+- The limiter key is the client IP address, so reaching the limit blocks login attempts from that IP for all usernames. Other client IPs have independent counters.
 - The failure that reaches `RATE_LIMIT_MAX_ATTEMPTS` returns the normal `401` invalid-credentials response and starts the block. The default is the 10th failure.
 - From the next attempt onward, requests return `429 Too Many Requests`, including attempts with the correct password.
 - Blocked requests do not extend the block.
-- After the block expires, the account starts again with zero failures.
-- A successful login resets the account's failure counter.
+- After the block expires, the IP starts again with zero reserved attempts.
+- A successful login resets that IP's counter, which is shared across usernames.
 - Redis is required by the current implementation. Redis errors during the pre-login check fail closed with a `500` response.
 - Database failures return `500 FAILED_TO_LOGIN` and are not counted as failed login attempts.
 
-The counting window and block duration are independent timers. The counting window starts at the first failure and does not move after later failures. The block timer starts only when the maximum number of failures is reached.
+The counting window and block duration are independent timers. The counting window starts at the first reserved login attempt and does not move afterward. The block timer starts when the maximum number of attempts is reserved.
 
 When an account is blocked, the response includes `Retry-After` in seconds:
 
